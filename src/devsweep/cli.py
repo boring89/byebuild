@@ -1,0 +1,233 @@
+"""Command-line interface for devsweep."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+import time
+from pathlib import Path
+from typing import List, Optional
+
+from rich.console import Console
+from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
+from rich.prompt import Confirm, Prompt
+from rich.table import Table
+
+from . import __version__
+from .scanner import Found, find_targets, measure
+from .targets import ECOSYSTEMS, TARGETS
+from .utils import display_path, human_size, parse_selection, parse_size, time_ago
+
+console = Console()
+err = Console(stderr=True)
+
+ECO_STYLE = {
+    "node": "green", "python": "yellow", "rust": "red", "jvm": "magenta",
+    "dart": "cyan", "ios": "blue", "elixir": "bright_magenta",
+    "dotnet": "bright_blue", "terraform": "bright_cyan",
+}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="devsweep",
+        description="Find and delete dependency folders, build output and caches "
+                    "(node_modules, .venv, target, __pycache__, ...) to free disk space.",
+        epilog="examples:\n"
+               "  devsweep ~/code                  scan and pick what to delete\n"
+               "  devsweep ~/code --older-than 90  only projects untouched for 90 days\n"
+               "  devsweep . --only node,python -n list without deleting\n",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("paths", nargs="*", default=["."], metavar="PATH",
+                   help="directories to scan (default: current directory)")
+    p.add_argument("-o", "--older-than", type=int, metavar="DAYS",
+                   help="only show projects with no changes for DAYS days")
+    p.add_argument("-m", "--min-size", type=parse_size, default=0, metavar="SIZE",
+                   help="hide entries smaller than SIZE, e.g. 50MB")
+    p.add_argument("--only", metavar="LIST",
+                   help=f"comma-separated ecosystems: {','.join(ECOSYSTEMS)}")
+    p.add_argument("-n", "--dry-run", action="store_true",
+                   help="list what would be cleaned, delete nothing")
+    p.add_argument("-y", "--yes", action="store_true",
+                   help="delete everything found without asking")
+    p.add_argument("--json", action="store_true",
+                   help="print results as JSON (implies --dry-run)")
+    p.add_argument("--list-targets", action="store_true",
+                   help="show every directory type devsweep recognises")
+    p.add_argument("-V", "--version", action="version", version=f"devsweep {__version__}")
+    return p
+
+
+def print_targets() -> None:
+    table = Table(title="Recognised directories", header_style="bold")
+    table.add_column("Directory")
+    table.add_column("Ecosystem")
+    table.add_column("What it is")
+    for t in TARGETS:
+        style = ECO_STYLE.get(t.ecosystem, "")
+        table.add_row(t.dir_name, f"[{style}]{t.ecosystem}[/]", t.description)
+    console.print(table)
+
+
+def scan(roots: List[Path], ecosystems: Optional[set]) -> List[Found]:
+    found: List[Found] = []
+    dirs_seen = 0
+    with console.status("[bold]Scanning…", spinner="dots") as status:
+        def on_dir(path: str) -> None:
+            nonlocal dirs_seen
+            dirs_seen += 1
+            if dirs_seen % 200 == 0:
+                status.update(f"[bold]Scanning…[/] {dirs_seen:,} folders, "
+                              f"{len(found)} found  [dim]{path[-60:]}[/]")
+
+        for item in find_targets(roots, ecosystems, on_dir):
+            found.append(item)
+
+    if not found:
+        return found
+
+    with Progress(SpinnerColumn(), TextColumn("[bold]Measuring"), BarColumn(),
+                  TextColumn("{task.completed}/{task.total}"),
+                  console=console, transient=True) as progress:
+        task = progress.add_task("measure", total=len(found))
+        measure(found, on_done=lambda _: progress.advance(task))
+    return found
+
+
+def render(items: List[Found], root: Optional[Path]) -> None:
+    table = Table(header_style="bold", show_edge=False, pad_edge=False)
+    table.add_column("#", justify="right", style="dim")
+    table.add_column("Path", overflow="fold")
+    table.add_column("Type")
+    table.add_column("Size", justify="right")
+    table.add_column("Last activity", justify="right", style="dim")
+    biggest = items[0].size if items else 1
+    for i, item in enumerate(items, 1):
+        style = ECO_STYLE.get(item.target.ecosystem, "")
+        size_style = "bold red" if item.size >= max(biggest * 0.5, 500 * 1024**2) else ""
+        table.add_row(
+            str(i),
+            display_path(item.path, root),
+            f"[{style}]{item.target.dir_name}[/]",
+            f"[{size_style}]{human_size(item.size)}[/]" if size_style else human_size(item.size),
+            time_ago(item.last_activity),
+        )
+    console.print(table)
+    total = sum(i.size for i in items)
+    noun = "directory" if len(items) == 1 else "directories"
+    console.print(f"\n[bold]{len(items)}[/] {noun}, "
+                  f"[bold green]{human_size(total)}[/] reclaimable\n")
+
+
+def delete(items: List[Found]) -> int:
+    freed = 0
+    failed = []
+    with Progress(SpinnerColumn(), TextColumn("[bold]Deleting"), BarColumn(),
+                  TextColumn("{task.description}"), console=console,
+                  transient=True) as progress:
+        task = progress.add_task("", total=len(items))
+        for item in items:
+            progress.update(task, description=item.path.name)
+            try:
+                shutil.rmtree(item.path)
+                freed += item.size
+            except OSError as exc:
+                failed.append((item, exc))
+            progress.advance(task)
+    for item, exc in failed:
+        err.print(f"[red]✗ could not delete {item.path}: {exc}[/]")
+    return freed
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+
+    if args.list_targets:
+        print_targets()
+        return 0
+
+    ecosystems = None
+    if args.only:
+        ecosystems = {e.strip().lower() for e in args.only.split(",") if e.strip()}
+        unknown = ecosystems - set(ECOSYSTEMS)
+        if unknown:
+            err.print(f"[red]Unknown ecosystem(s): {', '.join(sorted(unknown))}. "
+                      f"Choose from: {', '.join(ECOSYSTEMS)}[/]")
+            return 2
+
+    roots = []
+    for raw in args.paths:
+        path = Path(raw).expanduser()
+        if not path.is_dir():
+            err.print(f"[red]Not a directory: {raw}[/]")
+            return 2
+        roots.append(path.resolve())
+
+    started = time.monotonic()
+    items = scan(roots, ecosystems)
+
+    if args.older_than is not None:
+        cutoff = time.time() - args.older_than * 86400
+        items = [i for i in items if i.last_activity and i.last_activity < cutoff]
+    items = [i for i in items if i.size >= args.min_size]
+    items.sort(key=lambda i: i.size, reverse=True)
+
+    if args.json:
+        print(json.dumps([{
+            "path": str(i.path), "type": i.target.dir_name,
+            "ecosystem": i.target.ecosystem, "bytes": i.size,
+            "last_activity": i.last_activity,
+        } for i in items], indent=2))
+        return 0
+
+    elapsed = time.monotonic() - started
+    if not items:
+        console.print(f"[green]✨ Nothing to clean[/] [dim](scanned in {elapsed:.1f}s)[/]")
+        return 0
+
+    root = roots[0] if len(roots) == 1 else None
+    render(items, root)
+
+    if args.dry_run:
+        return 0
+
+    if args.yes:
+        chosen = items
+    else:
+        if not sys.stdin.isatty():
+            err.print("[yellow]Not a terminal: pass --yes to delete, or --dry-run to list.[/]")
+            return 1
+        while True:
+            answer = Prompt.ask("Delete which? [dim](e.g. 1,3-5 · all · enter to quit)[/]",
+                                default="", show_default=False)
+            try:
+                indexes = parse_selection(answer, len(items))
+                break
+            except ValueError as exc:
+                err.print(f"[red]{exc}[/]")
+        if not indexes:
+            console.print("Nothing deleted.")
+            return 0
+        chosen = [items[i] for i in indexes]
+        size = human_size(sum(i.size for i in chosen))
+        if not Confirm.ask(f"Permanently delete [bold]{len(chosen)}[/] directories "
+                           f"([bold]{size}[/])?", default=False):
+            console.print("Nothing deleted.")
+            return 0
+
+    freed = delete(chosen)
+    console.print(f"\n[bold green]✨ You freed {human_size(freed)}![/] "
+                  "[dim]Reinstall anytime with npm install / pip install / cargo build.[/]",
+                  highlight=False)
+    return 0
+
+
+def run() -> None:
+    try:
+        sys.exit(main())
+    except (KeyboardInterrupt, EOFError):
+        err.print("\n[dim]Interrupted, nothing more deleted.[/]")
+        sys.exit(130)
