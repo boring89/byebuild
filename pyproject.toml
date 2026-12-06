@@ -3,8 +3,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "devsweep"
-version = "0.1.0"
+name = "devjanitor"
+dynamic = ["version"]
 description = "Find and delete node_modules, .venv, target/ and other dev junk to free disk space."
 readme = "README.md"
 license = "MIT"
@@ -24,10 +24,13 @@ classifiers = [
 dev = ["pytest>=7"]
 
 [project.scripts]
-devsweep = "devsweep.cli:run"
+devjanitor = "devjanitor.cli:run"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/devsweep"]
+packages = ["src/devjanitor"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.hatch.version]
+path = "src/devjanitor/__init__.py"

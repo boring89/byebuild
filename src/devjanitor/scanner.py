@@ -35,6 +35,7 @@ class Found:
     size: int = 0
     last_activity: float = 0.0  # unix time of the newest change in the project
     errors: int = 0
+    is_global: bool = False  # a per-user cache rather than a project folder
     extra: dict = field(default_factory=dict)
 
 
@@ -108,6 +109,24 @@ def last_activity(project_dir: Path, exclude: Path) -> float:
     return newest
 
 
+def newest_child_mtime(path: Path) -> float:
+    """Newest mtime of ``path`` and the entries directly inside it."""
+    try:
+        newest = path.stat().st_mtime
+    except OSError:
+        return 0.0
+    try:
+        with os.scandir(path) as it:
+            for entry in it:
+                try:
+                    newest = max(newest, entry.stat(follow_symlinks=False).st_mtime)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return newest
+
+
 def find_targets(
     roots: Iterable[Path],
     ecosystems: Optional[Set[str]] = None,
@@ -156,7 +175,10 @@ def measure(found: List[Found], workers: int = 8,
 
     def work(item: Found) -> Found:
         item.size, item.errors = dir_size(item.path)
-        item.last_activity = last_activity(item.path.parent, item.path)
+        if item.is_global:
+            item.last_activity = newest_child_mtime(item.path)
+        else:
+            item.last_activity = last_activity(item.path.parent, item.path)
         return item
 
     with ThreadPoolExecutor(max_workers=workers) as pool:

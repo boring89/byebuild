@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from devsweep.cli import main
-from devsweep.scanner import dir_size, find_targets, measure
-from devsweep.targets import match
-from devsweep.utils import human_size, parse_selection, parse_size, time_ago
+from devjanitor.cli import main
+from devjanitor.scanner import dir_size, find_targets, measure
+from devjanitor.targets import match
+from devjanitor.utils import human_size, parse_selection, parse_size, time_ago
 
 
 def make(path: Path, content: bytes = b"x" * 4096) -> Path:
@@ -163,7 +163,7 @@ def test_cli_json(tree, capsys):
 
 
 def _interactive(monkeypatch, selection, confirm):
-    import devsweep.cli as cli
+    import devjanitor.cli as cli
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(cli.Prompt, "ask", lambda *a, **k: selection)
     monkeypatch.setattr(cli.Confirm, "ask", lambda *a, **k: confirm)
@@ -185,3 +185,87 @@ def test_cli_interactive_declined_keeps_everything(tree, monkeypatch):
 
 def test_cli_rejects_unknown_ecosystem(tree):
     assert main([str(tree), "--only", "cobol"]) == 2
+
+
+# --- --global ---------------------------------------------------------------
+
+@pytest.fixture
+def fake_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    make(home / ".npm/_cacache/index/x")
+    make(home / ".cache/pip/http/y")
+    make(home / ".cargo/registry/cache/z.crate")
+    make(home / "Library/Developer/Xcode/DerivedData/App-abc/Build/out")
+    make(home / ".npm/_logs/keep.log")  # npm logs are not the cache
+    return home
+
+
+def test_find_caches(fake_home):
+    from devjanitor.caches import find_caches
+    found = {t.dir_name: p for p, t in find_caches()}
+    assert set(found) == {"npm cache", "pip cache", "cargo registry", "xcode derived data"}
+    assert found["npm cache"] == fake_home / ".npm/_cacache"
+
+
+def test_find_caches_ecosystem_filter(fake_home):
+    from devjanitor.caches import find_caches
+    assert [t.dir_name for _, t in find_caches({"rust"})] == ["cargo registry"]
+
+
+def test_xdg_cache_home_respected(fake_home, tmp_path, monkeypatch):
+    from devjanitor.caches import find_caches
+    xdg = tmp_path / "xdg"
+    make(xdg / "uv/wheels/w")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg))
+    assert ("uv cache", xdg / "uv") in [(t.dir_name, p) for p, t in find_caches()]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need admin rights on Windows")
+def test_symlinked_cache_is_skipped(fake_home, tmp_path):
+    from devjanitor.caches import find_caches
+    real = tmp_path / "elsewhere"
+    make(real / "a")
+    os.symlink(real, fake_home / ".gradle")
+    os.symlink(real, fake_home / ".m2")
+    assert "gradle caches" not in [t.dir_name for _, t in find_caches()]
+
+
+def test_cli_global_only_scans_caches(fake_home, tree):
+    import json
+    import io, contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert main(["--global", "--json"]) == 0
+    data = json.loads(buf.getvalue())
+    assert all(d["global"] for d in data)
+    assert len(data) == 4
+
+
+def test_cli_global_with_path_and_older_than(fake_home, tree, capsys):
+    import json
+    assert main([str(tree), "--global", "--older-than", "30", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    # Fresh projects are filtered out, caches are kept.
+    assert data and all(d["global"] for d in data)
+
+
+def test_cli_global_delete(fake_home):
+    assert main(["--global", "--only", "node", "--yes"]) == 0
+    assert not (fake_home / ".npm/_cacache").exists()
+    assert (fake_home / ".npm/_logs/keep.log").exists()
+    assert (fake_home / ".cache/pip").exists()
+
+
+def test_delete_read_only_files(tmp_path):
+    import stat as st
+    make(tmp_path / "p/package.json", b"{}")
+    f = make(tmp_path / "p/node_modules/mod/file.go")
+    os.chmod(f, st.S_IRUSR)
+    os.chmod(f.parent, st.S_IRUSR | st.S_IXUSR)
+    assert main([str(tmp_path), "--yes"]) == 0
+    assert not (tmp_path / "p/node_modules").exists()

@@ -1,10 +1,12 @@
-"""Command-line interface for devsweep."""
+"""Command-line interface for devjanitor."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
+import stat
 import sys
 import time
 from pathlib import Path
@@ -16,35 +18,45 @@ from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 from . import __version__
+from .caches import CACHES, find_caches
 from .scanner import Found, find_targets, measure
-from .targets import ECOSYSTEMS, TARGETS
+from .targets import TARGETS
 from .utils import display_path, human_size, parse_selection, parse_size, time_ago
 
 console = Console()
 err = Console(stderr=True)
 
+ECOSYSTEMS = sorted({t.ecosystem for t in TARGETS} | {c.ecosystem for c in CACHES})
+
 ECO_STYLE = {
     "node": "green", "python": "yellow", "rust": "red", "jvm": "magenta",
     "dart": "cyan", "ios": "blue", "elixir": "bright_magenta",
-    "dotnet": "bright_blue", "terraform": "bright_cyan",
+    "dotnet": "bright_blue", "terraform": "bright_cyan", "go": "bright_cyan",
+    "php": "bright_blue", "system": "white",
 }
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="devsweep",
+        prog="devjanitor",
         description="Find and delete dependency folders, build output and caches "
                     "(node_modules, .venv, target, __pycache__, ...) to free disk space.",
         epilog="examples:\n"
-               "  devsweep ~/code                  scan and pick what to delete\n"
-               "  devsweep ~/code --older-than 90  only projects untouched for 90 days\n"
-               "  devsweep . --only node,python -n list without deleting\n",
+               "  devjanitor ~/code                  scan and pick what to delete\n"
+               "  devjanitor ~/code --older-than 90  only projects untouched for 90 days\n"
+               "  devjanitor . --only node,python -n list without deleting\n"
+               "  devjanitor --global                package manager and Xcode caches\n",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("paths", nargs="*", default=["."], metavar="PATH",
-                   help="directories to scan (default: current directory)")
+    p.add_argument("paths", nargs="*", metavar="PATH",
+                   help="directories to scan (default: current directory, "
+                        "or none with --global)")
+    p.add_argument("-g", "--global", dest="global_", action="store_true",
+                   help="also clean per-user caches: npm, pip, cargo, gradle, "
+                        "Xcode DerivedData, ...")
     p.add_argument("-o", "--older-than", type=int, metavar="DAYS",
-                   help="only show projects with no changes for DAYS days")
+                   help="only show projects with no changes for DAYS days "
+                        "(global caches are always shown)")
     p.add_argument("-m", "--min-size", type=parse_size, default=0, metavar="SIZE",
                    help="hide entries smaller than SIZE, e.g. 50MB")
     p.add_argument("--only", metavar="LIST",
@@ -56,8 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true",
                    help="print results as JSON (implies --dry-run)")
     p.add_argument("--list-targets", action="store_true",
-                   help="show every directory type devsweep recognises")
-    p.add_argument("-V", "--version", action="version", version=f"devsweep {__version__}")
+                   help="show every directory type devjanitor recognises")
+    p.add_argument("-V", "--version", action="version", version=f"devjanitor {__version__}")
     return p
 
 
@@ -70,10 +82,22 @@ def print_targets() -> None:
         style = ECO_STYLE.get(t.ecosystem, "")
         table.add_row(t.dir_name, f"[{style}]{t.ecosystem}[/]", t.description)
     console.print(table)
+    table = Table(title="Global caches (--global)", header_style="bold")
+    table.add_column("Cache")
+    table.add_column("Ecosystem")
+    table.add_column("What it is")
+    for c in CACHES:
+        style = ECO_STYLE.get(c.ecosystem, "")
+        table.add_row(c.name, f"[{style}]{c.ecosystem}[/]", c.description)
+    console.print(table)
 
 
-def scan(roots: List[Path], ecosystems: Optional[set]) -> List[Found]:
+def scan(roots: List[Path], ecosystems: Optional[set],
+         include_global: bool = False) -> List[Found]:
     found: List[Found] = []
+    if include_global:
+        for path, target in find_caches(ecosystems):
+            found.append(Found(path=path, target=target, is_global=True))
     dirs_seen = 0
     with console.status("[bold]Scanning…", spinner="dots") as status:
         def on_dir(path: str) -> None:
@@ -122,6 +146,15 @@ def render(items: List[Found], root: Optional[Path]) -> None:
                   f"[bold green]{human_size(total)}[/] reclaimable\n")
 
 
+def _make_writable_and_retry(func, path, _exc_info):
+    # Some tools write read-only files (Go modules, git objects on Windows).
+    # Make the file and its folder writable, then try once more.
+    os.chmod(os.path.dirname(path), stat.S_IRWXU)
+    if os.path.lexists(path) and not os.path.islink(path):
+        os.chmod(path, stat.S_IRWXU)
+    func(path)
+
+
 def delete(items: List[Found]) -> int:
     freed = 0
     failed = []
@@ -132,7 +165,7 @@ def delete(items: List[Found]) -> int:
         for item in items:
             progress.update(task, description=item.path.name)
             try:
-                shutil.rmtree(item.path)
+                shutil.rmtree(item.path, onerror=_make_writable_and_retry)
                 freed += item.size
             except OSError as exc:
                 failed.append((item, exc))
@@ -158,8 +191,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                       f"Choose from: {', '.join(ECOSYSTEMS)}[/]")
             return 2
 
+    paths = args.paths or ([] if args.global_ else ["."])
     roots = []
-    for raw in args.paths:
+    for raw in paths:
         path = Path(raw).expanduser()
         if not path.is_dir():
             err.print(f"[red]Not a directory: {raw}[/]")
@@ -167,11 +201,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         roots.append(path.resolve())
 
     started = time.monotonic()
-    items = scan(roots, ecosystems)
+    items = scan(roots, ecosystems, include_global=args.global_)
 
     if args.older_than is not None:
         cutoff = time.time() - args.older_than * 86400
-        items = [i for i in items if i.last_activity and i.last_activity < cutoff]
+        items = [i for i in items
+                 if i.is_global or (i.last_activity and i.last_activity < cutoff)]
     items = [i for i in items if i.size >= args.min_size]
     items.sort(key=lambda i: i.size, reverse=True)
 
@@ -179,7 +214,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps([{
             "path": str(i.path), "type": i.target.dir_name,
             "ecosystem": i.target.ecosystem, "bytes": i.size,
-            "last_activity": i.last_activity,
+            "last_activity": i.last_activity, "global": i.is_global,
         } for i in items], indent=2))
         return 0
 
