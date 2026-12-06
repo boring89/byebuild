@@ -99,7 +99,9 @@ Locations follow each tool's defaults on macOS, Linux (`$XDG_CACHE_HOME`) and Wi
 Deleting folders is serious, so devjanitor is careful:
 
 - **Marker checks.** A folder named `target` is only offered if a `Cargo.toml` or `pom.xml` sits next to it. `.venv` must contain `pyvenv.cfg`. `build` needs a Gradle file. A random folder that happens to share a name is never touched.
-- **Never follows symlinks**, and skips `.git`, `~/Library` and system folders when scanning projects.
+- **Leaves installed software alone.** The `node_modules` inside `~/.vscode/extensions`, `~/.nvm` or a package's `site-packages` belong to programs you installed, so tool folders in your home directory (`~/.vscode`, `~/.nvm`, `~/.local`, `~/Library`, Conda installs, ...) are skipped unless you scan them explicitly.
+- **Never follows symlinks**, and skips `.git` and system folders.
+- **One row per project for `__pycache__`**, so a big Python repo shows up as `__pycache__ ×118` instead of 118 rows. Deleting it removes only those cache folders.
 - **Nothing is deleted without your choice and a final `y/N` confirmation** (unless you pass `--yes`).
 - **"Last activity" ignores the junk folder itself**, so a fresh `npm install` won't make a 2-year-old project look recent.
 
