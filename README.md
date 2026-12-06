@@ -7,9 +7,7 @@
 
 **Find the projects you forgot about and delete their `node_modules`, `.venv`, `target/` and build output. Every language, one command.**
 
-<!-- Demo GIF: run `vhs demo.tape`, commit demo.gif, then uncomment:
-![devjanitor demo](demo.gif)
--->
+![devjanitor demo](demo/demo.gif)
 
 ```console
 $ devjanitor ~/code --older-than 90
