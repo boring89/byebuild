@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from devjanitor.cli import main
-from devjanitor.scanner import dir_size, find_targets, measure
-from devjanitor.targets import match
-from devjanitor.utils import human_size, parse_selection, parse_size, time_ago
+from byebuild.cli import main
+from byebuild.scanner import dir_size, find_targets, measure
+from byebuild.targets import match
+from byebuild.utils import human_size, parse_selection, parse_size, time_ago
 
 
 def make(path: Path, content: bytes = b"x" * 4096) -> Path:
@@ -164,7 +164,7 @@ def test_cli_json(tree, capsys):
 
 
 def _interactive(monkeypatch, selection, confirm):
-    import devjanitor.cli as cli
+    import byebuild.cli as cli
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(cli.Prompt, "ask", lambda *a, **k: selection)
     monkeypatch.setattr(cli.Confirm, "ask", lambda *a, **k: confirm)
@@ -207,19 +207,19 @@ def fake_home(tmp_path, monkeypatch):
 
 
 def test_find_caches(fake_home):
-    from devjanitor.caches import find_caches
+    from byebuild.caches import find_caches
     found = {t.dir_name: p for p, t in find_caches()}
     assert set(found) == {"npm cache", "pip cache", "cargo registry", "xcode derived data"}
     assert found["npm cache"] == fake_home / ".npm/_cacache"
 
 
 def test_find_caches_ecosystem_filter(fake_home):
-    from devjanitor.caches import find_caches
+    from byebuild.caches import find_caches
     assert [t.dir_name for _, t in find_caches({"rust"})] == ["cargo registry"]
 
 
 def test_xdg_cache_home_respected(fake_home, tmp_path, monkeypatch):
-    from devjanitor.caches import find_caches
+    from byebuild.caches import find_caches
     xdg = tmp_path / "xdg"
     make(xdg / "uv/wheels/w")
     monkeypatch.setenv("XDG_CACHE_HOME", str(xdg))
@@ -228,7 +228,7 @@ def test_xdg_cache_home_respected(fake_home, tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need admin rights on Windows")
 def test_symlinked_cache_is_skipped(fake_home, tmp_path):
-    from devjanitor.caches import find_caches
+    from byebuild.caches import find_caches
     real = tmp_path / "elsewhere"
     make(real / "a")
     os.symlink(real, fake_home / ".gradle")
@@ -312,7 +312,7 @@ def pycache_tree(tmp_path):
 
 
 def test_group_scattered_per_project(pycache_tree):
-    from devjanitor.scanner import group_scattered
+    from byebuild.scanner import group_scattered
     items = measure(list(find_targets([pycache_tree])))
     rows = {r.path.relative_to(pycache_tree).as_posix(): r
             for r in group_scattered(items, [pycache_tree])}
@@ -346,7 +346,7 @@ def test_table_shows_group_count(pycache_tree, capsys):
 
 
 def test_group_without_marker_uses_top_level_folder(tmp_path):
-    from devjanitor.scanner import group_scattered
+    from byebuild.scanner import group_scattered
     for sub in ["env/lib/a", "env/lib/b", "tools/x", "tools/y"]:
         make(tmp_path / sub / "__pycache__/m.pyc")
     rows = group_scattered(measure(list(find_targets([tmp_path]))), [tmp_path])

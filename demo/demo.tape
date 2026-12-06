@@ -1,5 +1,5 @@
 # Records demo/demo.gif for the README.  From the repo root:
-#   pip install -e .        (so `devjanitor` is on PATH, e.g. inside .venv)
+#   pip install -e .        (so `byebuild` is on PATH, e.g. inside .venv)
 #   vhs demo/demo.tape
 # Uses a throwaway fake ~/code (demo/make_demo.py), never your real projects.
 
@@ -15,7 +15,7 @@ Set TypingSpeed 55ms
 Set WindowBar Colorful
 
 Hide
-Type `export PATH="$PWD/.venv/bin:$PATH" DEMO="${TMPDIR:-/tmp}/devjanitor-demo"`
+Type `export PATH="$PWD/.venv/bin:$PATH" DEMO="${TMPDIR:-/tmp}/byebuild-demo"`
 Enter
 Type `python3 demo/make_demo.py "$DEMO/code" && export HOME="$DEMO" PS1='\[\e[1;36m\]$ \[\e[0m\]' && cd ~ && clear`
 Enter
@@ -23,7 +23,7 @@ Sleep 4s
 Show
 
 Sleep 600ms
-Type "devjanitor ~/code --older-than 90"
+Type "byebuild ~/code --older-than 90"
 Sleep 600ms
 Enter
 Sleep 3.5s

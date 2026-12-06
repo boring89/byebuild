@@ -1,6 +1,6 @@
 """Create a fake ~/code folder for recording the README demo (see demo.tape).
 
-    python demo/make_demo.py /tmp/devjanitor-demo/code
+    python demo/make_demo.py /tmp/byebuild-demo/code
 
 Writes about 3 GB of zero-filled files and backdates each project so that
 ``--older-than`` has something to show. Delete the folder when done.

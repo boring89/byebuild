@@ -1,4 +1,4 @@
-"""Definitions of the directories devjanitor knows how to clean.
+"""Definitions of the directories byebuild knows how to clean.
 
 Every target has a directory name and a check that must pass before the
 directory is reported. The checks look for a marker file (``package.json``,

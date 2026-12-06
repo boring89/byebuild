@@ -1,6 +1,6 @@
 # Publishes to PyPI when a tag like v0.1.0 is pushed.
 # One-time setup: on pypi.org > Your account > Publishing, add a "pending publisher"
-#   project: devjanitor, owner: boring89, repo: devjanitor, workflow: publish.yml, environment: pypi
+#   project: byebuild, owner: boring89, repo: byebuild, workflow: publish.yml, environment: pypi
 name: Publish
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
         run: pip install -e ".[dev]" && pytest -q
       - name: Check tag matches version
         run: |
-          v=$(python -c "import devjanitor; print(devjanitor.__version__)")
+          v=$(python -c "import byebuild; print(byebuild.__version__)")
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != version $v"; exit 1; }
       - name: Build
         run: pip install build && python -m build

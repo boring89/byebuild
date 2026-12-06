@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "devjanitor"
+name = "byebuild"
 dynamic = ["version"]
 description = "Find and delete node_modules, .venv, target/ and other dev junk to free disk space."
 readme = "README.md"
@@ -31,13 +31,13 @@ classifiers = [
 dev = ["pytest>=7"]
 
 [project.scripts]
-devjanitor = "devjanitor.cli:run"
+byebuild = "byebuild.cli:run"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/devjanitor"]
+packages = ["src/byebuild"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [tool.hatch.version]
-path = "src/devjanitor/__init__.py"
+path = "src/byebuild/__init__.py"

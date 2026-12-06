@@ -1,4 +1,4 @@
-"""Command-line interface for devjanitor."""
+"""Command-line interface for byebuild."""
 
 from __future__ import annotations
 
@@ -38,14 +38,14 @@ ECO_STYLE = {
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="devjanitor",
+        prog="byebuild",
         description="Find and delete dependency folders, build output and caches "
                     "(node_modules, .venv, target, __pycache__, ...) to free disk space.",
         epilog="examples:\n"
-               "  devjanitor ~/code                  scan and pick what to delete\n"
-               "  devjanitor ~/code --older-than 90  only projects untouched for 90 days\n"
-               "  devjanitor . --only node,python -n list without deleting\n"
-               "  devjanitor --global                package manager and Xcode caches\n",
+               "  byebuild ~/code                  scan and pick what to delete\n"
+               "  byebuild ~/code --older-than 90  only projects untouched for 90 days\n"
+               "  byebuild . --only node,python -n list without deleting\n"
+               "  byebuild --global                package manager and Xcode caches\n",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("paths", nargs="*", metavar="PATH",
@@ -68,8 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true",
                    help="print results as JSON (implies --dry-run)")
     p.add_argument("--list-targets", action="store_true",
-                   help="show every directory type devjanitor recognises")
-    p.add_argument("-V", "--version", action="version", version=f"devjanitor {__version__}")
+                   help="show every directory type byebuild recognises")
+    p.add_argument("-V", "--version", action="version", version=f"byebuild {__version__}")
     return p
 
 
