@@ -19,7 +19,7 @@ from rich.table import Table
 
 from . import __version__
 from .caches import CACHES, find_caches
-from .scanner import Found, find_targets, measure
+from .scanner import Found, find_targets, group_scattered, measure
 from .targets import TARGETS
 from .utils import display_path, human_size, parse_selection, parse_size, time_ago
 
@@ -132,17 +132,21 @@ def render(items: List[Found], root: Optional[Path]) -> None:
     for i, item in enumerate(items, 1):
         style = ECO_STYLE.get(item.target.ecosystem, "")
         size_style = "bold red" if item.size >= max(biggest * 0.5, 500 * 1024**2) else ""
+        kind = item.target.dir_name
+        if item.members:
+            kind += f" [dim]×{item.count}[/]"
         table.add_row(
             str(i),
             display_path(item.path, root),
-            f"[{style}]{item.target.dir_name}[/]",
+            f"[{style}]{kind}[/]",
             f"[{size_style}]{human_size(item.size)}[/]" if size_style else human_size(item.size),
             time_ago(item.last_activity),
         )
     console.print(table)
     total = sum(i.size for i in items)
-    noun = "directory" if len(items) == 1 else "directories"
-    console.print(f"\n[bold]{len(items)}[/] {noun}, "
+    count = sum(i.count for i in items)
+    noun = "directory" if count == 1 else "directories"
+    console.print(f"\n[bold]{count}[/] {noun}, "
                   f"[bold green]{human_size(total)}[/] reclaimable\n")
 
 
@@ -164,17 +168,22 @@ def delete(items: List[Found]) -> int:
         task = progress.add_task("", total=len(items))
         for item in items:
             progress.update(task, description=item.path.name)
-            try:
-                if sys.version_info >= (3, 12):
-                    shutil.rmtree(item.path, onexc=_make_writable_and_retry)
-                else:
-                    shutil.rmtree(item.path, onerror=_make_writable_and_retry)
+            ok = True
+            # A grouped row deletes its member folders, never item.path itself.
+            for path in item.paths_to_delete:
+                try:
+                    if sys.version_info >= (3, 12):
+                        shutil.rmtree(path, onexc=_make_writable_and_retry)
+                    else:
+                        shutil.rmtree(path, onerror=_make_writable_and_retry)
+                except OSError as exc:
+                    failed.append((path, exc))
+                    ok = False
+            if ok:
                 freed += item.size
-            except OSError as exc:
-                failed.append((item, exc))
             progress.advance(task)
-    for item, exc in failed:
-        err.print(f"[red]✗ could not delete {item.path}: {exc}[/]")
+    for path, exc in failed:
+        err.print(f"[red]✗ could not delete {path}: {exc}[/]")
     return freed
 
 
@@ -210,16 +219,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         cutoff = time.time() - args.older_than * 86400
         items = [i for i in items
                  if i.is_global or (i.last_activity and i.last_activity < cutoff)]
-    items = [i for i in items if i.size >= args.min_size]
-    items.sort(key=lambda i: i.size, reverse=True)
 
     if args.json:
+        # One entry per directory: scripts get exact paths, never groups.
+        items = [i for i in items if i.size >= args.min_size]
+        items.sort(key=lambda i: i.size, reverse=True)
         print(json.dumps([{
             "path": str(i.path), "type": i.target.dir_name,
             "ecosystem": i.target.ecosystem, "bytes": i.size,
             "last_activity": i.last_activity, "global": i.is_global,
         } for i in items], indent=2))
         return 0
+
+    items = group_scattered(items, roots)
+    items = [i for i in items if i.size >= args.min_size]
+    items.sort(key=lambda i: i.size, reverse=True)
 
     elapsed = time.monotonic() - started
     if not items:
@@ -251,7 +265,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
         chosen = [items[i] for i in indexes]
         size = human_size(sum(i.size for i in chosen))
-        if not Confirm.ask(f"Permanently delete [bold]{len(chosen)}[/] directories "
+        count = sum(i.count for i in chosen)
+        if not Confirm.ask(f"Permanently delete [bold]{count}[/] directories "
                            f"([bold]{size}[/])?", default=False):
             console.print("Nothing deleted.")
             return 0

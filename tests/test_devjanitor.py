@@ -270,3 +270,84 @@ def test_delete_read_only_files(tmp_path):
     os.chmod(f.parent, st.S_IRUSR | st.S_IXUSR)
     assert main([str(tmp_path), "--yes"]) == 0
     assert not (tmp_path / "p/node_modules").exists()
+
+
+# --- tool-managed folders ---------------------------------------------------
+
+def test_skips_tool_managed_folders_in_home(fake_home):
+    # Installed software: deleting these node_modules would break it.
+    make(fake_home / ".vscode/extensions/ms-python/node_modules/x.js")
+    make(fake_home / ".vscode/extensions/ms-python/package.json", b"{}")
+    make(fake_home / ".nvm/versions/node/v22/lib/node_modules/npm/index.js")
+    make(fake_home / "miniconda3/pkgs/x/node_modules/y.js")
+    make(fake_home / "venvs/tool/lib/python3.12/site-packages/jupyterlab/node_modules/z.js")
+    # A real project in the home folder is still found.
+    make(fake_home / "code/app/package.json", b"{}")
+    make(fake_home / "code/app/node_modules/a.js")
+    found = names(find_targets([fake_home]), fake_home)
+    assert found == ["code/app/node_modules"]
+
+
+def test_explicit_root_inside_hidden_home_folder_is_scanned(fake_home):
+    make(fake_home / ".config/myproj/package.json", b"{}")
+    make(fake_home / ".config/myproj/node_modules/a.js")
+    root = fake_home / ".config"
+    assert names(find_targets([root]), root) == ["myproj/node_modules"]
+
+
+# --- grouping scattered __pycache__ -----------------------------------------
+
+@pytest.fixture
+def pycache_tree(tmp_path):
+    make(tmp_path / "comfy/pyproject.toml", b"")
+    for pkg in ["nodes", "models", "utils/io", "utils/net"]:
+        make(tmp_path / f"comfy/{pkg}/mod.py", b"print()")
+        make(tmp_path / f"comfy/{pkg}/__pycache__/mod.cpython-312.pyc")
+    make(tmp_path / "other/requirements.txt", b"")
+    make(tmp_path / "other/a/__pycache__/x.pyc")
+    make(tmp_path / "other/b/__pycache__/y.pyc")
+    make(tmp_path / "solo/setup.py", b"")
+    make(tmp_path / "solo/__pycache__/z.pyc")
+    return tmp_path
+
+
+def test_group_scattered_per_project(pycache_tree):
+    from devjanitor.scanner import group_scattered
+    items = measure(list(find_targets([pycache_tree])))
+    rows = {r.path.relative_to(pycache_tree).as_posix(): r
+            for r in group_scattered(items, [pycache_tree])}
+    assert set(rows) == {"comfy", "other", "solo/__pycache__"}
+    assert rows["comfy"].count == 4
+    assert rows["other"].count == 2
+    assert rows["solo/__pycache__"].members == []
+    assert rows["comfy"].size == sum(i.size for i in items
+                                    if "comfy" in i.path.parts)
+
+
+def test_deleting_group_keeps_project(pycache_tree):
+    assert main([str(pycache_tree), "--yes"]) == 0
+    assert (pycache_tree / "comfy/pyproject.toml").exists()
+    assert (pycache_tree / "comfy/nodes/mod.py").exists()
+    assert (pycache_tree / "other/a").exists()
+    assert not list(pycache_tree.rglob("__pycache__"))
+
+
+def test_json_is_not_grouped(pycache_tree, capsys):
+    import json
+    assert main([str(pycache_tree), "--json"]) == 0
+    assert len(json.loads(capsys.readouterr().out)) == 7
+
+
+def test_table_shows_group_count(pycache_tree, capsys):
+    assert main([str(pycache_tree), "-n"]) == 0
+    out = capsys.readouterr().out
+    assert "×4" in out and "×2" in out
+    assert "7 directories" in out
+
+
+def test_group_without_marker_uses_top_level_folder(tmp_path):
+    from devjanitor.scanner import group_scattered
+    for sub in ["env/lib/a", "env/lib/b", "tools/x", "tools/y"]:
+        make(tmp_path / sub / "__pycache__/m.pyc")
+    rows = group_scattered(measure(list(find_targets([tmp_path]))), [tmp_path])
+    assert sorted(r.path.name for r in rows) == ["env", "tools"]

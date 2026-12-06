@@ -12,20 +12,32 @@ from typing import Callable, Iterable, Iterator, List, Optional, Set
 
 from .targets import Target, match
 
-# Directories that are never worth descending into.
-SKIP_NAMES = {".git", ".hg", ".svn", ".Trash", ".cache", "System Volume Information"}
+# Directories that are never worth descending into. Installed packages
+# (site-packages) can ship their own node_modules that are not regenerable.
+SKIP_NAMES = {".git", ".hg", ".svn", ".Trash", ".cache", "System Volume Information",
+              "site-packages", "dist-packages"}
 
-# Large, system-managed trees under the home directory. Walking them is slow
-# and, on macOS, can trigger privacy permission prompts.
-_HOME = Path.home()
-SKIP_PATHS = {
-    _HOME / "Library",
-    _HOME / ".Trash",
-    _HOME / "AppData",
-    _HOME / ".local" / "share" / "Trash",
-}
+# Folders directly in the home directory that belong to tools, not to the
+# user's projects. The node_modules inside ~/.vscode/extensions or
+# ~/.nvm/versions are part of installed software: deleting them breaks it.
+# Hidden folders (~/.vscode, ~/.nvm, ~/.local, ~/.cursor, ...) are skipped too.
+HOME_SKIP_NAMES = {"Library", "AppData", "Applications", "go", "miniconda3",
+                   "anaconda3", "miniforge3", "mambaforge", "opt"}
+
+SYSTEM_SKIP_PATHS = set()
 if sys.platform == "darwin":
-    SKIP_PATHS |= {Path("/System"), Path("/Library"), Path("/private"), Path("/Volumes")}
+    SYSTEM_SKIP_PATHS = {Path("/System"), Path("/Library"), Path("/private"),
+                         Path("/Volumes"), Path("/Applications")}
+
+
+def is_tool_managed(path: Path, home: Path) -> bool:
+    """True for folders that installed software owns, which are never scanned
+    unless the user passes them as a root explicitly."""
+    if path.name in SKIP_NAMES or path in SYSTEM_SKIP_PATHS:
+        return True
+    if path.parent == home:
+        return path.name.startswith(".") or path.name in HOME_SKIP_NAMES
+    return False
 
 
 @dataclass
@@ -36,7 +48,78 @@ class Found:
     last_activity: float = 0.0  # unix time of the newest change in the project
     errors: int = 0
     is_global: bool = False  # a per-user cache rather than a project folder
+    # For a grouped row: the directories that are actually deleted. ``path``
+    # is then the project they belong to and must never be deleted itself.
+    members: List[Path] = field(default_factory=list)
     extra: dict = field(default_factory=dict)
+
+    @property
+    def paths_to_delete(self) -> List[Path]:
+        return self.members or [self.path]
+
+    @property
+    def count(self) -> int:
+        return len(self.members) or 1
+
+
+# Small directories that projects scatter by the dozen. Each project's copies
+# are shown as one row instead of one row per folder.
+GROUPED_NAMES = {"__pycache__"}
+
+PROJECT_MARKERS = (".git", "pyproject.toml", "setup.py", "setup.cfg",
+                   "requirements.txt", "package.json", "Cargo.toml", "go.mod")
+
+
+def project_root(path: Path, stop: Path, cache: dict) -> Path:
+    """Nearest ancestor of ``path`` (up to ``stop``) that looks like a project."""
+    current = path.parent
+    walked = []
+    while True:
+        if current in cache:
+            result = cache[current]
+            break
+        walked.append(current)
+        if any((current / m).exists() for m in PROJECT_MARKERS):
+            result = current
+            break
+        if current == stop or current.parent == current:
+            # No project marker: group under the top-level folder of the
+            # scan root rather than lumping everything into the root itself.
+            result = walked[-2] if len(walked) >= 2 else stop
+            break
+        current = current.parent
+    for p in walked:
+        if p != stop:  # the root's answer depends on which child we came from
+            cache[p] = result
+    return result
+
+
+def group_scattered(items: List[Found], roots: List[Path]) -> List[Found]:
+    """Merge the GROUPED_NAMES folders of each project into one row."""
+    cache: dict = {}
+    groups: dict = {}
+    result: List[Found] = []
+    for item in items:
+        if item.is_global or item.target.dir_name not in GROUPED_NAMES:
+            result.append(item)
+            continue
+        stop = next((r for r in roots if r == item.path or r in item.path.parents),
+                    item.path.parent)
+        key = (project_root(item.path, stop, cache), item.target.dir_name)
+        groups.setdefault(key, []).append(item)
+    for (project, _), members in groups.items():
+        if len(members) == 1:
+            result.append(members[0])
+            continue
+        result.append(Found(
+            path=project,
+            target=members[0].target,
+            size=sum(m.size for m in members),
+            last_activity=max(m.last_activity for m in members),
+            errors=sum(m.errors for m in members),
+            members=sorted(m.path for m in members),
+        ))
+    return result
 
 
 def _disk_usage(st: os.stat_result) -> int:
@@ -139,6 +222,10 @@ def find_targets(
     inside ``node_modules`` is reported only once, as part of its parent.
     """
     seen: Set[str] = set()
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home = Path("/nonexistent")
     for root in roots:
         root = Path(root).expanduser().resolve()
         stack = [root]
@@ -165,7 +252,7 @@ def find_targets(
                 if target is not None:
                     yield Found(path=path, target=target)
                     continue
-                if entry.name in SKIP_NAMES or path in SKIP_PATHS:
+                if is_tool_managed(path, home):
                     continue
                 stack.append(path)
 
