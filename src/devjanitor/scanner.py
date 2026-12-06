@@ -51,7 +51,8 @@ def _disk_usage(st: os.stat_result) -> int:
 def dir_size(path: Path) -> tuple:
     """Return ``(bytes, error_count)`` for everything under ``path``.
 
-    Symlinks are counted but not followed. Hard-linked files are counted once.
+    Symlinks are counted but not followed. Hard-linked files are counted once
+    (except on Windows, where scandir() reports no link count).
     """
     total = 0
     errors = 0

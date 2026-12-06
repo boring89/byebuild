@@ -40,7 +40,7 @@ def tree(tmp_path: Path) -> Path:
 
 
 def names(found, root):
-    return sorted(str(f.path.relative_to(root)) for f in found)
+    return sorted(f.path.relative_to(root).as_posix() for f in found)
 
 
 def test_finds_real_targets_only(tree):
@@ -85,6 +85,7 @@ def test_last_activity_ignores_target_dir(tmp_path):
     assert abs(found.last_activity - old) < 5
 
 
+@pytest.mark.skipif(os.name == "nt", reason="scandir() reports no inode or link count on Windows")
 def test_dir_size_counts_hardlinks_once(tmp_path):
     f = make(tmp_path / "d/a", b"y" * 8192)
     os.link(f, tmp_path / "d/b")

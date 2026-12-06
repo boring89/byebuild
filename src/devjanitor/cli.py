@@ -165,7 +165,10 @@ def delete(items: List[Found]) -> int:
         for item in items:
             progress.update(task, description=item.path.name)
             try:
-                shutil.rmtree(item.path, onerror=_make_writable_and_retry)
+                if sys.version_info >= (3, 12):
+                    shutil.rmtree(item.path, onexc=_make_writable_and_retry)
+                else:
+                    shutil.rmtree(item.path, onerror=_make_writable_and_retry)
                 freed += item.size
             except OSError as exc:
                 failed.append((item, exc))
@@ -262,6 +265,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 def run() -> None:
     try:
+        # Legacy Windows code pages can't encode ✨ or box-drawing characters;
+        # replace them instead of crashing when output is redirected.
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(errors="replace")
+            except (AttributeError, ValueError):
+                pass
         sys.exit(main())
     except (KeyboardInterrupt, EOFError):
         err.print("\n[dim]Interrupted, nothing more deleted.[/]")
